@@ -1,0 +1,44 @@
+---
+
+### `LICENSE`
+
+```text
+Custom Source-Available License (FlopyHU ELM-Probe)
+
+Copyright (c) 2026 FlopyHU
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, publish, and distribute the original software free of
+charge (excluding any right to sell or commercialize), subject to the following
+conditions:
+
+1. Free-to-Use Mandate: This tool is strictly free. Selling, commercializing, or
+   charging any form of payment for this software or any modified version is
+   strictly prohibited.
+2. Fork & Contribution Workflow: You are free to share and distribute the
+   original software. Duplicating this repository into a separate standalone
+   repository to republish it as your own project without attribution is
+   prohibited. Modifications, additions, and new modules are encouraged via
+   GitHub forks and pull requests to the official repository so contributions
+   can be reviewed, integrated, and credited.
+3. Meaningful Changes: Minor or superficial styling tweaks alone do not justify
+   a separate standalone fork. Substantial functional improvements (such as new
+   PID decoders, protocol profiles, wizard steps, or diagnostic views) are
+   welcome through pull requests.
+4. Attribution & Branding: Core author credit (FlopyHU) and links to the
+   official repository must remain intact in public forks and derivative works.
+5. Copyright Notice: Original copyright notices and attribution (FlopyHU) must
+   be preserved across all copies and derivative works.
+6. Asset & Trademark Disclaimer: External brand assets or logos referenced by
+   URL are loaded remotely rather than hosted locally in this repository; the
+   author accepts no liability for third-party hosting or trademark claims.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
