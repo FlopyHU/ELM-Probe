@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-ELM Dash - "Performance monitor" stílusú műszerfal ELM327 adapterhez (Opel Astra H 1.7 CDTI / Z17DTH, EDC16)
+ELM Dash műszerfal ELM327 adapterhez Tesztként erre --> (Opel Astra H 1.7 CDTI / Z17DTH, EDC16)
 
-Valós adatok közvetlenül az OBD2 portról (nincs szimuláció). Mért és számolt értékek, minden órát
+Valós adatok közvetlenül az OBD2 portról. Mért és számolt értékek, minden órát
 cserélhetsz a felette / alatta lévő nyilakkal, az oldalakat a címsor melletti nyilakkal.
 
-Indítás:  start_elm_dash.bat   (vagy: py elm_dash.py)
+
 Szükséges: Python 3 + tkinter + pyserial (a start_elm_dash.bat telepíti)
 
 Csak olvas: az autón semmit nem módosít és nem töröl.
@@ -23,6 +23,7 @@ import re
 import socket
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 import traceback
@@ -41,6 +42,7 @@ LANG = "hu"
 STR = {
     "hu": {
         "st_connecting": "Csatlakozás...", "st_waiting_ecu": "Várakozás az ECU-ra (gyújtás be?)",
+        "st_recovering": "CAN helyreállítás...", "dg_read_calid": "Kalibrációs azonosító olvasása", "set_bgtrip": "Háttér útszámláló",
         "st_running": "Élő adat", "st_error": "Hiba", "st_disconnected": "Nincs kapcsolat",
         "st_kwp_wait": "KWP váltás, várj {left:.0f} mp", "st_lab": "KWP labor fut",
         "nav_dash": "Műszerek", "nav_data": "Adatok", "nav_graph": "Grafikon", "nav_trip": "Út",
@@ -53,7 +55,7 @@ STR = {
         "dg_title": "Diagnosztika", "l_title": "Naplózás CSV-be", "lab_title": "KWP labor (Mode 21)",
         "s_title": "Beállítások",
         "trip_time": "Út ideje", "trip_dist": "Megtett út", "trip_avg": "Átlagsebesség", "trip_max": "Max sebesség",
-        "trip_fuel": "Fogyasztott (becsült)", "trip_cons": "Átlagfogyasztás (becsült)",
+        "trip_fuel": "Fogyasztott (becsült)", "trip_cons": "Átlagfogyasztás",
         "pk_boost": "Max töltés", "pk_power": "Max teljesítmény", "pk_torque": "Max nyomaték",
         "pk_rail": "Max rail nyomás", "pk_rpm": "Max fordulat",
         "t0100": "0-100 km/h", "t60100": "60-100 km/h", "last": "utolsó", "best": "legjobb",
@@ -102,6 +104,7 @@ STR = {
     },
     "en": {
         "st_connecting": "Connecting...", "st_waiting_ecu": "Waiting for ECU (ignition on?)",
+        "st_recovering": "Recovering CAN link...", "dg_read_calid": "Read calibration ID", "set_bgtrip": "Background trip counter",
         "st_running": "Live data", "st_error": "Error", "st_disconnected": "Disconnected",
         "st_kwp_wait": "KWP switch, wait {left:.0f} s", "st_lab": "KWP lab running",
         "nav_dash": "Gauges", "nav_data": "Data", "nav_graph": "Graph", "nav_trip": "Trip",
@@ -114,7 +117,7 @@ STR = {
         "dg_title": "Diagnostics", "l_title": "Logging to CSV", "lab_title": "KWP lab (Mode 21)",
         "s_title": "Settings",
         "trip_time": "Trip time", "trip_dist": "Distance", "trip_avg": "Average speed", "trip_max": "Top speed",
-        "trip_fuel": "Fuel used (est.)", "trip_cons": "Average consumption (est.)",
+        "trip_fuel": "Fuel used (est.)", "trip_cons": "Average consumption",
         "pk_boost": "Peak boost", "pk_power": "Peak power", "pk_torque": "Peak torque",
         "pk_rail": "Peak rail pressure", "pk_rpm": "Peak engine speed",
         "t0100": "0-100 km/h", "t60100": "60-100 km/h", "last": "last", "best": "best",
@@ -212,9 +215,17 @@ PID_LEN = {pid: v[1] for pid, v in PID_DEC.items()}
 PID_LEN.update({0x01: 4, 0x1C: 1, 0x1F: 2, 0x21: 2, 0x0A: 1, 0x0E: 1})
 
 # lekérdezési időköz másodpercben (0 = minden ciklusban)
-POLL = {0x0C: 0.0, 0x0B: 0.0, 0x10: 0.0, 0x0D: 0.25, 0x04: 0.25, 0x23: 0.25, 0x49: 0.25, 0x62: 0.25,
-        0x5E: 0.5, 0x11: 1.0, 0x05: 2.0, 0x0F: 2.0, 0x5C: 2.0, 0x63: 10.0, 0x33: 10.0, 0x46: 10.0,
-        0x42: 3.0, 0x2F: 10.0}
+POLL = {0x0C: 0.0, 0x0B: 0.0, 0x10: 0.2, 0x0D: 0.2, 0x04: 0.25, 0x23: 0.3, 0x49: 0.25, 0x62: 0.25,
+        0x5E: 0.5, 0x11: 1.0, 0x05: 4.0, 0x0F: 4.0, 0x5C: 4.0, 0x63: 15.0, 0x33: 15.0, 0x46: 15.0,
+        0x42: 4.0, 0x2F: 15.0}
+OBD_TIMEOUT = 0.6          # egy 01xx kérés várakozási ideje (mp); a normál válasz ~0,15-0,2 mp alatt megjön
+KEY_TO_PID = {v[0]: pid for pid, v in PID_DEC.items()}
+# számolt csatornák függőségei (mely nyers értékek kellenek hozzájuk)
+DEPS = {"boost": ["map", "baro_pid"], "power": ["rpm", "load", "torque_pct", "torque_ref"],
+        "torque": ["rpm", "load", "torque_pct", "torque_ref"], "fuel_lh": ["rpm", "load", "fuel_rate"],
+        "cons": ["rpm", "load", "speed", "fuel_rate"], "cons_avg": ["rpm", "load", "speed", "fuel_rate"],
+        "ve": ["rpm", "map", "maf", "iat"], "mg": ["rpm", "maf"], "lambda": ["rpm", "load", "maf", "fuel_rate"],
+        "ratio": ["rpm", "speed"], "accel": ["speed"], "battery": []}
 POLL_ORDER = [0x0C, 0x0B, 0x10, 0x0D, 0x04, 0x23, 0x49, 0x62, 0x5E, 0x11, 0x05, 0x0F, 0x5C, 0x63, 0x33,
               0x46, 0x42, 0x2F]
 PLAUS = {"iat": (-50, 130), "coolant": (-40, 160), "rpm": (0, 9000), "map": (10, 500), "maf": (0, 700),
@@ -318,11 +329,15 @@ class Elm:
                 pass
         return lines
 
-    def init(self):
+    def init(self, reset=True, proto="6"):
+        """Egyetlen reset (ha kell), fix időzítés (ATAT0 + ATST32) és fix CAN 11/500 (ATSP6)."""
         out = {}
-        self.cmd("ATZ", 3.0)
-        for c in ("ATE0", "ATL0", "ATS1", "ATH1", "ATAT1"):
+        if reset:
+            self.cmd("ATZ", 3.0)
+        for c in ("ATE0", "ATL0", "ATS1", "ATH1", "ATAT0", "ATST32"):
             out[c] = self.cmd(c)
+        if proto:
+            out["ATSP"] = self.cmd("ATSP%s" % proto)
         self.header = None
         self.st = 0x32
         return out
@@ -489,6 +504,22 @@ KWP_IDS = [0x20, 0x24, 0x25, 0x2C, 0x2D, 0x2E, 0x40, 0x41, 0x42, 0x43, 0x45, 0x4
 KWP_INFO_IDS = [0x71, 0x72, 0x75, 0xDB, 0xDC]
 
 
+def pack_chunks(pids):
+    """PID-ek csoportosítása úgy, hogy a válasz egyetlen CAN keretbe férjen (<= 7 bájt).
+    A többkeretes (flow control-os) válaszok ezen az ELM klónon idővel megakasztották az ECU-t."""
+    chunks, cur, size = [], [], 1
+    for p in pids:
+        n = 1 + PID_LEN.get(p, 1)
+        if cur and size + n > 7:
+            chunks.append(cur)
+            cur, size = [], 1
+        cur.append(p)
+        size += n
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
 # =========================================================================== OBD WORKER
 class ObdWorker(threading.Thread):
     def __init__(self, cfg, emit):
@@ -501,10 +532,12 @@ class ObdWorker(threading.Thread):
         self.rawlog = None
         self.last_obd = 0.0
         self.supported = []
-        self.group = 1
+        self.n_stat = self.ms_stat = self.pid_stat = 0
         self.stats = {"req": 0, "fail": 0, "ms_sum": 0.0, "reconnects": 0}
         self.lab_phase = ""
         self.lab_stop = False
+        self.need_keys = {"rpm", "map"}
+        self.proto = "6"
 
     # ---- vezérlés
     def post(self, name, *args):
@@ -520,7 +553,7 @@ class ObdWorker(threading.Thread):
                 raise Stopped()
             time.sleep(0.05)
 
-    def obd(self, cmd, timeout=3.0):
+    def obd(self, cmd, timeout=OBD_TIMEOUT):
         lines = self.elm.cmd(cmd, timeout)
         self.last_obd = time.time()
         return lines
@@ -604,29 +637,46 @@ class ObdWorker(threading.Thread):
             t.close()
         raise ProbeError("No reply from adapter")
 
-    def link_up(self):
-        elm = self.elm
-        elm.init()
-        info = {c: (elm.cmd(c) or [""])[0] for c in ("ATI", "AT@1", "ATRV")}
-        elm.cmd("ATSP0")
-        # ECU-ra várunk (gyújtás be)
+    def probe_ecu(self, timeout=4.0):
+        return find_resp(self.obd("0100", timeout), 0x01, [0x00]) is not None
+
+    def wait_for_ecu(self, info=None):
+        """Várakozás az ECU-ra (gyújtás be). Először fix ATSP6, időnként automatikus protokollkeresés."""
+        tries = 0
         while True:
             self.emit("state", {"s": "waiting_ecu"})
-            r = self.obd("0100", 12.0)
-            if find_resp(r, 0x01, [0x00]) is not None:
-                break
-            self.emit("adapter", dict(info, ATRV=(elm.cmd("ATRV") or [""])[0]))
+            if self.probe_ecu(12.0 if self.proto == "0" else 4.0):
+                return
+            if info is not None:
+                self.emit("adapter", dict(info, ATRV=(self.elm.cmd("ATRV") or [""])[0]))
+            tries += 1
             self.pause(2.0)
+            if tries % 4 == 3:       # más protokollú autó: automatikus keresés
+                self.proto = "0"
+                self.elm.init(reset=False, proto="0")
+            elif tries % 4 == 0 and self.proto == "0":
+                self.proto = "6"
+                self.elm.init(reset=False, proto="6")
+
+    def link_up(self):
+        elm = self.elm
+        self.proto = "6"
+        elm.init(reset=False, proto=self.proto)     # a connect() ATZ-je volt az egyetlen reset
+        info = {c: (elm.cmd(c) or [""])[0] for c in ("ATI", "AT@1", "ATRV")}
+        self.wait_for_ecu(info)
+        dpn = (elm.cmd("ATDPN") or [""])[0].lstrip("A")
+        if dpn:
+            self.proto = dpn
         info["protocol"] = (elm.cmd("ATDP") or [""])[0]
         self.emit("adapter", info)
         self.supported = supported_pids(elm)
         self.last_obd = time.time()
         self.static_info()
-        self.probe_group()
-        self.emit("ecu", {"supported": self.supported, "group": self.group})
+        self.emit("ecu", {"supported": self.supported})
         self.emit("state", {"s": "running"})
 
     def static_info(self):
+        """Indulásnál csak egykeretes kérések: állapot (MIL) és hibakódok."""
         out = {"supported": self.supported}
         try:
             if 0x01 in self.supported:
@@ -634,14 +684,6 @@ class ObdWorker(threading.Thread):
                 if d:
                     out["mil"] = bool(d[0] & 0x80)
                     out["dtc_count"] = d[0] & 0x7F
-            st, data, _x = read_with_pending(self.elm, "0904", 0x09, [0x04], 4.0)
-            self.last_obd = time.time()
-            if st == "ok" and data:
-                out["cal_id"] = bytes(b for b in data[1:] if 32 <= b < 127).decode("ascii", "ignore")
-            st, data, _x = read_with_pending(self.elm, "0906", 0x09, [0x06], 4.0)
-            self.last_obd = time.time()
-            if st == "ok" and data:
-                out["cvn"] = " ".join("%02X" % b for b in data[1:])
             out.update(self.read_dtcs())
         except Stopped:
             raise
@@ -649,93 +691,138 @@ class ObdWorker(threading.Thread):
             pass
         self.emit("ecu", out)
 
+    def read_calid(self):
+        """Kalibrációs azonosító (többkeretes válasz, ezért csak kérésre)."""
+        out = {}
+        st, data, _x = read_with_pending(self.elm, "0904", 0x09, [0x04], 4.0)
+        self.last_obd = time.time()
+        if st == "ok" and data:
+            out["cal_id"] = bytes(b for b in data[1:] if 32 <= b < 127).decode("ascii", "ignore")
+        st, data, _x = read_with_pending(self.elm, "0906", 0x09, [0x06], 4.0)
+        self.last_obd = time.time()
+        if st == "ok" and data:
+            out["cvn"] = " ".join("%02X" % b for b in data[1:])
+        self.emit("ecu", out)
+
     def read_dtcs(self):
         res = {}
         for key, c in (("stored", "03"), ("pending", "07"), ("permanent", "0A")):
-            res[key] = decode_dtcs(self.obd(c, 6.0))
+            res[key] = decode_dtcs(self.obd(c, 3.0))
         self.emit("dtc", res)
         return res
 
-    def probe_group(self):
-        cand = [p for p in (0x0C, 0x0B, 0x10, 0x0D, 0x04, 0x23) if p in self.supported]
-        best = 1
-        for n in range(2, len(cand) + 1):
-            chunk = cand[:n]
-            ok = False
-            for _ in range(2):
-                got = parse_multi01(self.obd("01" + "".join("%02X" % p for p in chunk), 3.0))
-                if all(p in got for p in chunk):
-                    ok = True
-                    break
-            if not ok:
-                break
-            best = n
-        self.group = best
-
     # ---- élő lekérdezés
+    def request_chunk(self, chunk):
+        """Egy egykeretes (<= 7 bájtos válaszú), legfeljebb 3 PID-es kérés. -> {pid: bájtok}"""
+        lines = self.obd("01" + "".join("%02X" % p for p in chunk))
+        self.n_stat += 1
+        self.ms_stat += self.elm.last_ms
+        self.pid_stat += len(chunk)
+        self.stats["req"] += 1
+        got = parse_multi01(lines)
+        if not any(p in got for p in chunk):
+            self.stats["fail"] += 1
+        return got
+
+    def recover(self):
+        """Az ATRV él, de a 01xx kérésekre NO DATA jön. Fokozatos CAN-helyreállítás:
+        1) ATPC (protokoll lezárása) + újranyitás, 2) ATWS (meleg újraindítás) + init, 3) ATZ + init."""
+        self.stats["recover"] = self.stats.get("recover", 0) + 1
+        self.emit("state", {"s": "recovering"})
+        if not self.elm.alive():                      # maga az adapter sem válaszol: újra kell nyitni a portot
+            raise ProbeError("Adapter lost")
+        steps = (("ATPC", False), ("ATWS", True), ("ATZ", True))
+        for name, full in steps:
+            if self.stop_ev.is_set():
+                raise Stopped()
+            try:
+                self.elm.cmd(name, 3.0)
+                self.pause(0.3)
+                if name == "ATPC":
+                    self.elm.cmd("ATSP%s" % self.proto)
+                else:
+                    self.elm.init(reset=False, proto=self.proto)
+                if self.probe_ecu(5.0):
+                    self.emit("state", {"s": "running"})
+                    return True
+            except (Stopped, ProbeError):
+                raise
+            except Exception:  # noqa: BLE001
+                raise ProbeError("Adapter lost")
+        # az ECU/gyújtás nem válaszol: türelmesen várunk (nem nyitjuk újra a portot feleslegesen)
+        self.wait_for_ecu()
+        self.emit("state", {"s": "running"})
+        return True
+
+    def pick_chunk(self, now, want, last):
+        """A legrégebben lejárt PID kerül a kérésbe, mellé a többi lejárt, ha belefér egy CAN keretbe."""
+        due = []
+        for p in want:
+            r = (now - last.get(p, 0.0)) / max(POLL[p], 0.05)
+            if r >= 1.0:
+                due.append((r, p))
+        if not due:
+            return None
+        due.sort(reverse=True)
+        chunk = [due[0][1]]
+        size = 1 + (1 + PID_LEN[chunk[0]])
+        for _r, p in due[1:]:
+            n = 1 + PID_LEN[p]
+            if size + n <= 7 and len(chunk) < 3:
+                chunk.append(p)
+                size += n
+        return chunk
+
     def poll_loop(self):
-        poll = [p for p in POLL_ORDER if p in self.supported]
-        last = {p: 0.0 for p in poll}
-        fails = bad_chunks = 0
-        t_volt, t_stat, n_stat, ms_stat = 0.0, time.time(), 0, 0.0
+        last = {}
+        bad = 0
+        t_volt, t_stat = 0.0, time.time()
+        self.n_stat = self.ms_stat = self.pid_stat = 0
         data = {}
         while True:
             if self.stop_ev.is_set():
                 raise Stopped()
             self.process_cmds()
             now = time.time()
-            due = [p for p in poll if now - last[p] >= POLL[p]]
+            want = [KEY_TO_PID[k] for k in self.need_keys if k in KEY_TO_PID and KEY_TO_PID[k] in self.supported]
+            want.sort(key=lambda p: POLL_ORDER.index(p) if p in POLL_ORDER else 99)
+            chunk = self.pick_chunk(now, want, last)
             got_any = False
-            for i in range(0, len(due), self.group):
-                chunk = due[i:i + self.group]
-                lines = self.obd("01" + "".join("%02X" % p for p in chunk), 3.0)
-                n_stat += 1
-                ms_stat += self.elm.last_ms
-                self.stats["req"] += 1
-                got = parse_multi01(lines)
-                if not all(p in got for p in chunk):
-                    self.stats["fail"] += 1
-                    if len(chunk) > 1:
-                        bad_chunks += 1
-                        if bad_chunks >= 3 and self.group > 1:
-                            self.group -= 1
-                            bad_chunks = 0
-                else:
-                    bad_chunks = 0
+            if chunk:
+                got = self.request_chunk(chunk)
+                t_done = time.time()
+                for p in chunk:
+                    last[p] = t_done
                 for p, d in got.items():
-                    if p in PID_DEC and p in last:
+                    if p in PID_DEC:
                         key, n, fn = PID_DEC[p]
                         if len(d) >= n:
                             data[key] = fn(d)
-                            last[p] = time.time()
                             got_any = True
+                bad = 0 if got else bad + 1
+            else:
+                time.sleep(0.02)
             if time.time() - t_volt > 2.0:
                 t_volt = time.time()
-                m = re.search(r"([\d.]+)", " ".join(self.elm.cmd("ATRV")) or "")
+                m = re.search(r"([\d.]+)", " ".join(self.elm.cmd("ATRV", 1.0)) or "")
                 if m:
                     data["battery"] = float(m.group(1))
                     got_any = True
             if got_any:
-                fails = 0
                 self.emit("data", dict(data))
-            else:
-                fails += 1
-                if fails >= 6:
-                    if not self.elm.alive():
-                        raise ProbeError("Adapter lost")
-                    self.emit("state", {"s": "waiting_ecu"})
-                    r = self.obd("0100", 12.0)
-                    if find_resp(r, 0x01, [0x00]) is not None:
-                        self.emit("state", {"s": "running"})
-                        fails = 0
-                    else:
-                        self.pause(1.5)
-            if time.time() - t_stat > 2.0 and n_stat:
+            if bad >= 3:
+                bad = 0
+                self.recover()
+                last.clear()
+            if time.time() - t_stat > 2.0:
                 dt = time.time() - t_stat
-                self.emit("stats", {"req_s": round(n_stat / dt, 1), "ms": round(ms_stat / n_stat),
-                                    "fail": self.stats["fail"], "reconnects": self.stats["reconnects"],
-                                    "group": self.group})
-                t_stat, n_stat, ms_stat = time.time(), 0, 0.0
+                if self.n_stat:
+                    self.emit("stats", {"req_s": round(self.n_stat / dt, 1), "ms": round(self.ms_stat / self.n_stat),
+                                        "fail": self.stats["fail"], "reconnects": self.stats["reconnects"],
+                                        "recover": self.stats.get("recover", 0),
+                                        "group": round(self.pid_stat / float(self.n_stat), 1),
+                                        "want": len(want)})
+                t_stat, self.n_stat, self.ms_stat, self.pid_stat = time.time(), 0, 0.0, 0
 
     # ---- parancsok
     def process_cmds(self):
@@ -746,6 +833,10 @@ class ObdWorker(threading.Thread):
                 return
             if name == "dtc":
                 self.read_dtcs()
+            elif name == "need":
+                self.need_keys = set(args[0]) if args else set()
+            elif name == "calid":
+                self.read_calid()
             elif name == "kwp_info":
                 self.kwp_info()
             elif name == "lab_start":
@@ -936,9 +1027,9 @@ def interp(points, x):
 
 
 # =========================================================================== TELEMETRY
-MAX_AGE = {"rpm": 3, "map": 3, "maf": 3, "speed": 3, "load": 3, "rail": 3, "throttle": 5, "coolant": 12,
-           "iat": 12, "battery": 8, "oil": 12, "pedal": 3, "fuel_rate": 4, "baro_pid": 60, "ambient": 60,
-           "fuel_level": 60, "torque_pct": 3, "torque_ref": 60}
+MAX_AGE = {"rpm": 1.4, "map": 1.4, "maf": 1.8, "speed": 1.8, "load": 1.8, "rail": 2.0, "throttle": 3.5,
+           "coolant": 12, "iat": 12, "battery": 6, "oil": 12, "pedal": 1.8, "fuel_rate": 2.5, "baro_pid": 120,
+           "ambient": 120, "fuel_level": 120, "torque_pct": 1.8, "torque_ref": 120}
 
 
 class Telemetry:
@@ -953,6 +1044,7 @@ class Telemetry:
         self.baro_src = "default"
         self.fuel_gs = 0.0
         self.t_last = None
+        self.t_last_feed = 0.0
         self.supported_keys = set()
         self.reset_trip()
         self.reset_peaks()
@@ -974,6 +1066,7 @@ class Telemetry:
 
     # ---- bemenet
     def feed(self, d, now):
+        self.t_last_feed = now
         for k, v in d.items():
             if v is None:
                 continue
@@ -984,11 +1077,15 @@ class Telemetry:
         self.supported_keys |= set(d.keys())
         self.derive(now)
 
+    def refresh(self, now):
+        """Adat nélkül is újraszámol: az elévült értékek eltűnnek (nem marad kifagyott szám)."""
+        self.derive(now, record=False)
+
     def fresh(self, now):
         return {k: v for k, v in self.raw.items() if now - self.stamp.get(k, 0) <= MAX_AGE.get(k, 5)}
 
     # ---- számolás
-    def derive(self, now):
+    def derive(self, now, record=True):
         s = self.s
         r = self.fresh(now)
         v = {}
@@ -1049,7 +1146,9 @@ class Telemetry:
         v["ratio"] = (rpm / spd) if (rpm is not None and spd is not None and spd >= 5 and rpm > 300) else None
         # gyorsulás (g)
         v["accel"] = None
-        if spd is not None:
+        if spd is not None and not record:
+            v["accel"] = self.vals.get("accel")
+        elif spd is not None:
             self.spd_hist.append((now, spd))
             old = [x for x in self.spd_hist if now - x[0] >= 0.8]
             if old:
@@ -1057,19 +1156,23 @@ class Telemetry:
                 if now - t0 > 0.1:
                     v["accel"] = max(-1.5, min(1.5, (spd - s0) / 3.6 / (now - t0) / 9.81))
         # átlagfogyasztás és út
-        dt = 0.0 if self.t_last is None else min(1.0, max(0.0, now - self.t_last))
-        self.t_last = now
         tr = self.trip
-        tr["time"] += dt
-        if spd is not None:
-            tr["dist"] += spd * dt / 3600.0
-            tr["vmax"] = max(tr["vmax"], spd)
-            if spd > 2:
-                tr["moving"] += dt
-        tr["fuel"] += (v["fuel_lh"] or 0.0) * dt / 3600.0
+        if record:
+            dt = 0.0 if self.t_last is None else min(1.0, max(0.0, now - self.t_last))
+            self.t_last = now
+            tr["time"] += dt
+            if spd is not None:
+                tr["dist"] += spd * dt / 3600.0
+                tr["vmax"] = max(tr["vmax"], spd)
+                if spd > 2:
+                    tr["moving"] += dt
+            tr["fuel"] += (v["fuel_lh"] or 0.0) * dt / 3600.0
         v["cons_avg"] = (tr["fuel"] / tr["dist"] * 100.0) if tr["dist"] > 0.3 else None
-        self.update_timers(spd, now)
+        if record:
+            self.update_timers(spd, now)
         self.vals = v
+        if not record:
+            return
         for ch, x in v.items():
             if x is None or ch not in CH:
                 continue
@@ -1138,6 +1241,7 @@ OKC, WARNC, BADC = "#34d399", "#fbbf24", "#f87171"
 FONT = "Segoe UI"
 FONT_NUM = "Segoe UI Semilight"
 W, H = 1280, 720
+GAUGE_CY, GAUGE_R = 374, 138
 
 
 class Gfx:
@@ -1220,7 +1324,7 @@ def default_settings():
     return {"lang": "hu", "mode": "serial", "port": "", "wifi": "192.168.0.10:35000", "baud": "Auto",
             "units": dict(DEFAULT_UNITS), "pages": [list(p) for p in DEFAULT_PAGES], "ribbon": list(DEFAULT_RIBBON),
             "accent": 0, "disp": 1.686, "cyl": 4, "maxtq": 240.0, "qmax": 45.0, "cal": 1.0, "density": 0.835,
-            "baro_mode": "auto", "baro": 101.3, "rawlog": True,
+            "baro_mode": "auto", "baro": 101.3, "rawlog": True, "bg_trip": False,
             "out": str(pathlib.Path.home() / "elm_dash_logs"), "page": 0}
 
 
@@ -1330,6 +1434,7 @@ class Dash:
         self.log_rate = 5
         self.graph = {"slots": ["rpm", "boost", "rail"], "win": 60, "pause": False, "frozen": None}
         self.ports = []
+        self.sent_need = None
         self.msg = ""
         self.msg_t = 0.0
         self.refresh_ports()
@@ -1359,6 +1464,40 @@ class Dash:
     def toast(self, text):
         self.msg, self.msg_t = text, time.time()
 
+    def needed_keys(self):
+        """Csak azokat a nyers adatokat kérjük az ECU-tól, amik a mostani képernyőn látszanak (és a függőségeik)."""
+        chs = set()
+        scr = self.screen
+        if scr == "dash":
+            chs |= set(self.settings["pages"][self.page]) | set(self.settings["ribbon"])
+        elif scr == "data":
+            chs |= set(self.tel.avail_list())
+        elif scr == "graph":
+            chs |= set(self.graph["slots"])
+        elif scr == "trip":
+            chs |= {"speed", "rpm", "load", "boost", "power", "torque", "rail", "cons_avg"}
+        if self.rec.active:                       # felvétel közben minden csatorna kell
+            chs |= set(self.tel.avail_list())
+        if self.settings.get("bg_trip"):          # háttér útszámláló: sebesség + terhelés + fordulat
+            chs |= {"speed", "rpm", "load"}
+        keys = set()
+        for ch in chs:
+            if ch not in CH:
+                continue
+            deps = DEPS.get(ch)
+            keys |= set(deps) if deps is not None else {CH[ch][8] or ch}
+        return frozenset(k for k in keys if k in KEY_TO_PID)
+
+    def sync_need(self):
+        keys = self.needed_keys()
+        if self.worker and keys != self.sent_need:
+            self.worker.post("need", keys)
+            self.sent_need = keys
+
+    def wrap(self, x, y, text, size, color, chars, line_h, max_lines=4):
+        for i, ln in enumerate(textwrap.wrap(text, chars)[:max_lines]):
+            self.g.text(x, y + i * line_h, ln, size, color, "w")
+
     def save(self):
         self.settings["page"] = self.page
         self.settings["lang"] = LANG
@@ -1372,7 +1511,9 @@ class Dash:
                "port": self.settings["port"].split(" - ")[0].strip(), "baud": self.settings["baud"],
                "out": self.settings["out"], "rawlog": self.settings["rawlog"]}
         self.worker = ObdWorker(cfg, lambda k, p: self.q.put((k, p)))
+        self.sent_need = None
         self.worker.start()
+        self.sync_need()
 
     def disconnect(self):
         if self.worker:
@@ -1400,6 +1541,8 @@ class Dash:
             self.adapter.update(p)
         elif kind == "ecu":
             self.ecu.update(p)
+            if p.get("supported"):
+                self.tel.supported_keys |= {PID_DEC[x][0] for x in p["supported"] if x in PID_DEC}
         elif kind == "dtc":
             self.dtc = p
         elif kind == "kwp":
@@ -1487,16 +1630,17 @@ class Dash:
     def status_bar(self):
         g = self.g
         s = self.conn.get("s", "disconnected")
-        col = {"running": OKC, "lab": WARNC, "kwp_wait": WARNC, "waiting_ecu": WARNC, "connecting": WARNC}.get(s, BADC)
+        col = {"running": OKC, "lab": WARNC, "kwp_wait": WARNC, "waiting_ecu": WARNC, "connecting": WARNC,
+               "recovering": WARNC}.get(s, BADC)
         g.oval(26, 24, 7, fill=col)
         txt = T("st_" + s, left=self.conn.get("left", 0)) if ("st_" + s) in STR["hu"] else s
         if s == "error" and self.conn.get("msg"):
             txt = "%s: %s" % (T("st_error"), self.conn["msg"][:70])
         g.text(44, 24, txt, 18, TXT if s == "running" else "#d0d7e0", "w")
         if s == "running" and self.stats:
-            g.text(420, 24, "%s · %.1f req/s · %s PID/req" % (self.adapter.get("protocol", "")[-22:] or "OBD",
-                                                           self.stats.get("req_s", 0), self.stats.get("group", 1)),
-                   15, DIM, "w")
+            proto = self.adapter.get("protocol", "")
+            short = "CAN 11/500" if "11/500" in proto else (proto[-16:] or "OBD")
+            g.text(190, 24, "%s · %.1f req/s" % (short, self.stats.get("req_s", 0)), 15, DIM, "w")
         g.text(W / 2.0 + 90, 24, time.strftime("%H:%M"), 22, TXT, bold=True)
         right = []
         v = self.tel.vals
@@ -1539,20 +1683,20 @@ class Dash:
             fw = (spec[6] - spec[2]) / float(spec[3] - spec[2])
             g.arc(cx, cy, R - 4, 225 - 270, 0.0001, BADC, 1)
             g.arc(cx, cy, R - 4, -45, 270 * (1 - fw), BADC, 4 * k)
-        g.text(cx, cy + 0.50 * R, ch_name(ch), 19 * k, "#aab4c0")
-        g.text(cx, cy + 0.30 * R, ulabel, 20 * k, DIM)
+        g.text(cx, cy + 0.32 * R, ulabel, 20 * k, DIM)
+        g.text(cx, cy + R + 24, ch_name(ch), 20, "#c3ccd6")
         if ch in ESTIMATED:
-            g.text(cx, cy + 0.68 * R, "~ " + T("est"), 13 * k, "#5d6772")
+            g.text(cx, cy + 0.52 * R, "~ " + T("est"), 13 * k, "#5d6772")
         # nyilak
         avail = self.tel.avail_list()
         cur = ch if ch in avail else avail[0]
         i = avail.index(cur) if cur in avail else 0
         prv, nxt = avail[(i - 1) % len(avail)], avail[(i + 1) % len(avail)]
-        ytop, ybot = cy - R - 52 * k, cy + R + 58 * k
+        ytop, ybot = cy - R - 40 * k, cy + R + 60 * k
         for yy, d, nm in ((ytop, -1, prv), (ybot, 1, nxt)):
             s = -1 if d < 0 else 1
             g.line([cx - 24, yy + 7 * s * -1, cx, yy + 7 * s, cx + 24, yy + 7 * s * -1], "#cfd6de", 4)
-            g.text(cx, yy + (-26 if d < 0 else 28), ch_name(nm), 14, "#6b7684")
+            g.text(cx, yy + (-24 if d < 0 else 26), ch_name(nm), 14, "#6b7684")
             self.hit(cx - 110, yy - 36, cx + 110, yy + 38, (lambda sl, dd: (lambda x, y: self.swap(sl, dd)))(slot, d))
 
     def tick(self, cx, cy, R, f, length, width, color):
@@ -1601,13 +1745,13 @@ class Dash:
         self.hit(W / 2.0 - 380, 56, W / 2.0 - 230, 130, lambda x, y: self.change_page(-1))
         self.hit(W / 2.0 + 230, 56, W / 2.0 + 380, 130, lambda x, y: self.change_page(1))
         for i in range(n):
-            g.oval(W / 2.0 + (i - (n - 1) / 2.0) * 22, 122, 4.5, fill=self.accent if i == self.page else "#333b44")
+            g.oval(W / 2.0 + (i - (n - 1) / 2.0) * 22, 124, 4.5, fill=self.accent if i == self.page else "#333b44")
         for slot, ch in enumerate(self.settings["pages"][self.page]):
-            self.gauge_static(self.slot_x(slot), 345, 150, ch, slot)
+            self.gauge_static(self.slot_x(slot), GAUGE_CY, GAUGE_R, ch, slot)
         for i in range(5):
             x0 = 40 + i * 240
-            g.rrect(x0, 600, x0 + 224, 650, 10, fill="#0d1115", outline=LINE, width=1)
-            self.hit(x0, 600, x0 + 224, 650, (lambda ii: (lambda x, y: self.cycle_ribbon(ii)))(i))
+            g.rrect(x0, 606, x0 + 224, 656, 10, fill="#0d1115", outline=LINE, width=1)
+            self.hit(x0, 606, x0 + 224, 656, (lambda ii: (lambda x, y: self.cycle_ribbon(ii)))(i))
 
     @staticmethod
     def slot_x(slot):
@@ -1635,12 +1779,12 @@ class Dash:
                 self.disp[key] = tgt
             else:
                 self.disp[key] = cur + (tgt - cur) * a
-            self.gauge_dynamic(self.slot_x(slot), 345, 150, ch, slot)
+            self.gauge_dynamic(self.slot_x(slot), GAUGE_CY, GAUGE_R, ch, slot)
         for i, ch in enumerate(self.settings["ribbon"]):
             x0 = 40 + i * 240
             txt, u = fmt_val(ch, self.tel.vals.get(ch), self.units)
-            g.text(x0 + 14, 625, ch_name(ch), 15, DIM, "w")
-            g.text(x0 + 212, 625, "%s %s" % (txt, u), 21, TXT, "e", bold=True)
+            g.text(x0 + 14, 622, ch_name(ch), 13, DIM, "w")
+            g.text(x0 + 212, 641, "%s %s" % (txt, u), 20, TXT, "e", bold=True)
 
     # ---------------------------------------------------------------- data screen
     def data_dynamic(self):
@@ -1795,7 +1939,7 @@ class Dash:
                 (T("dg_proto"), a.get("protocol", "-")),
                 (T("dg_rate"), "%s req/s, %s ms" % (st.get("req_s", "-"), st.get("ms", "-"))),
                 (T("dg_group"), str(st.get("group", e.get("group", "-")))), (T("dg_fail"), str(st.get("fail", 0))),
-                (T("dg_recon"), str(st.get("reconnects", 0)))]
+                (T("dg_recon"), "%s / %s" % (st.get("reconnects", 0), st.get("recover", 0)))]
         for i, (k, v) in enumerate(rows):
             g.text(48, 170 + i * 40, k, 15, DIM, "w")
             g.text(398, 170 + i * 40, str(v)[:34], 16, TXT, "e")
@@ -1810,7 +1954,8 @@ class Dash:
         g.text(458, 505, T("dg_supported"), 15, DIM, "w")
         for i in range(0, len(sup), 38):
             g.text(458, 530 + (i // 38) * 22, sup[i:i + 38], 15, "#c3ccd6", "w")
-        self.button(458, 585, 822, 625, T("dg_read_kwp"), lambda: self.cmd("kwp_info"), size=15)
+        self.button(458, 585, 635, 625, T("dg_read_calid"), lambda: self.cmd("calid"), size=13)
+        self.button(645, 585, 822, 625, T("dg_read_kwp"), lambda: self.cmd("kwp_info"), size=11)
         self.card(860, 120, 1250, 640, T("dg_dtc"))
         mil = e.get("mil")
         g.text(878, 168, T("dg_mil_on") if mil else T("dg_mil_off"), 17, BADC if mil else OKC, "w", bold=True)
@@ -1863,7 +2008,7 @@ class Dash:
 
     def log_dynamic(self):
         g = self.g
-        g.text(60, 150, T("log_info"), 17, DIM, "w")
+        self.wrap(60, 140, T("log_info"), 16, DIM, 110, 24, 2)
         self.button(60, 200, 460, 270, T("log_stop") if self.rec.active else T("log_start"), self.toggle_rec,
                     active=self.rec.active, size=24, color=BADC if self.rec.active else None)
         self.button(480, 200, 780, 270, T("log_open"), lambda: self.open_folder(self.settings["out"]), size=20)
@@ -1918,7 +2063,7 @@ class Dash:
                 if self.worker:
                     self.worker.post("lab_phase", T(nph[0], rpm=nph[1]))
         else:
-            g.text(400, 148, T("lab_info")[:90], 13, DIM, "w")
+            self.wrap(400, 128, T("lab_info"), 13, DIM, 112, 19, 3)
         # táblázat
         g.text(40, 205, T("lab_id"), 14, DIM, "w")
         g.text(120, 205, T("lab_bytes"), 14, DIM, "w")
@@ -2010,16 +2155,21 @@ class Dash:
             st["mode"] = "wifi" if st["mode"] == "serial" else "serial"
             self.save()
 
+        def bgtrip(d):
+            st["bg_trip"] = not st.get("bg_trip", False)
+            self.save()
+
         L = [
             (T("set_type"), T("set_serial") if st["mode"] == "serial" else T("set_wifi_t"), kind),
             (T("set_port"), st["port"].split(" - ")[0] or "-", port),
             (T("set_wifi"), st["wifi"], wifi),
             (T("set_baud"), st["baud"], lambda d: chg("baud", ["Auto", "38400", "115200", "9600", "230400", "500000"], d)),
             (T("set_rawlog"), T("set_on") if st["rawlog"] else T("set_off"), rawlog),
+            (T("set_bgtrip"), T("set_on") if st.get("bg_trip") else T("set_off"), bgtrip),
             (T("set_lang"), LANG.upper(), lang),
         ]
         for i, (lab, val, cb) in enumerate(L):
-            self.row(40, 150 + i * 62, lab, val, cb)
+            self.row(40, 150 + i * 56, lab, val, cb)
         M = [
             (T("set_p"), UNITS["p"][U.get("p", 0)][0], lambda d: unit("p", d)),
             (T("set_t"), UNITS["t"][U.get("t", 0)][0], lambda d: unit("t", d)),
@@ -2030,7 +2180,7 @@ class Dash:
              lambda d: (st.update(accent=(st["accent"] + d) % len(ACCENTS)), self.save(), setattr(self, "static_key", None))),
         ]
         for i, (lab, val, cb) in enumerate(M):
-            self.row(450, 150 + i * 62, lab, val, cb)
+            self.row(450, 150 + i * 56, lab, val, cb)
         baro_txt = ("%.1f kPa" % self.tel.baro) if st.get("baro_mode") == "auto" else T("set_baro_fixed")
         E = [
             (T("set_disp"), "%.3f" % st["disp"], lambda d: num("disp", 0.01, 0.6, 6.0, d)),
@@ -2040,14 +2190,14 @@ class Dash:
             (T("set_baro"), "%s (%s)" % (baro_txt, st.get("baro_mode")), baro_mode),
         ]
         for i, (lab, val, cb) in enumerate(E):
-            self.row(860, 150 + i * 62, lab, val, cb)
-        self.button(860, 150 + 5 * 62, 1240, 150 + 5 * 62 + 54, T("set_baro_now"), self.baro_now, size=16)
+            self.row(860, 150 + i * 56, lab, val, cb)
+        self.button(860, 150 + 5 * 56, 1240, 150 + 5 * 56 + 54, T("set_baro_now"), self.baro_now, size=16)
         conn = self.conn.get("s") not in ("disconnected", "error") and self.worker is not None
-        self.button(40, 540, 420, 600, T("set_disconnect") if conn else T("set_connect"),
+        self.button(40, 566, 420, 622, T("set_disconnect") if conn else T("set_connect"),
                     self.disconnect if conn else self.connect, active=conn, size=21)
-        self.button(450, 540, 830, 600, T("set_reset_pages"), self.reset_pages, size=17)
-        self.button(860, 540, 1240, 600, T("set_refresh"), self.refresh_ports, size=17)
-        g.text(40, 630, T("set_hint"), 14, "#69727e", "w")
+        self.button(450, 566, 830, 622, T("set_reset_pages"), self.reset_pages, size=17)
+        self.button(860, 566, 1240, 622, T("set_refresh"), self.refresh_ports, size=17)
+        g.text(40, 644, T("set_hint"), 14, "#69727e", "w")
 
     def baro_now(self):
         mp = self.tel.raw.get("map")
@@ -2072,6 +2222,9 @@ class Dash:
         if self.settings.get("baro_mode") == "auto" and self.tel.baro_src == "keyon":
             self.settings["baro"] = self.tel.baro
         now = time.time()
+        self.sync_need()
+        if now - self.tel.t_last_feed > 0.4:
+            self.tel.refresh(now)
         self.hits = []
         c.delete("dyn")
         key = (self.screen, self.page, w, h, LANG, self.accent, tuple(sorted(self.units.items())),
@@ -2147,4 +2300,19 @@ def run_gui():
 
 
 if __name__ == "__main__":
-    run_gui()
+    try:
+        run_gui()
+    except Exception:  # noqa: BLE001
+        tb = traceback.format_exc()
+        try:
+            (pathlib.Path.home() / "elm_dash_crash.txt").write_text(tb, encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            import tkinter
+            from tkinter import messagebox
+            r = tkinter.Tk()
+            r.withdraw()
+            messagebox.showerror(APP_NAME, tb[-900:])
+        except Exception:  # noqa: BLE001
+            print(tb)
